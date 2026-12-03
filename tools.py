@@ -2,8 +2,13 @@ import ast
 import math
 import operator
 from langchain_core.tools import tool
+from langchain_community.vectorstores import FAISS
+from create_vectorstore import load_local_vectorstore
 
-# Whitelisted binary operators
+# ==============================================================================
+# 1. SAFE FINANCIAL CALCULATOR TOOL
+# ==============================================================================
+
 SAFE_BINARY_OPS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -14,13 +19,11 @@ SAFE_BINARY_OPS = {
     ast.Pow: operator.pow,
 }
 
-# Whitelisted unary operators
 SAFE_UNARY_OPS = {
     ast.UAdd: operator.pos,
     ast.USub: operator.neg,
 }
 
-# Whitelisted math functions & constants for financial formulas
 SAFE_FUNCTIONS = {
     "abs": abs,
     "round": round,
@@ -53,7 +56,6 @@ def _evaluate_ast_node(node: ast.AST) -> float | int:
     if isinstance(node, ast.BinOp) and type(node.op) in SAFE_BINARY_OPS:
         left = _evaluate_ast_node(node.left)
         right = _evaluate_ast_node(node.right)
-        # Guard against excessive exponentiation that could freeze CPU
         if isinstance(node.op, ast.Pow) and abs(right) > 1000:
             raise ValueError("Exponent is too large.")
         return SAFE_BINARY_OPS[type(node.op)](left, right)
@@ -79,7 +81,6 @@ def safe_calculate(expression: str) -> float | int:
     if not expression or not expression.strip():
         raise ValueError("Expression cannot be empty.")
 
-    # Normalize common caret '^' power notation to Python '**'
     cleaned_expr = expression.strip().replace("^", "**")
 
     try:
@@ -91,7 +92,7 @@ def safe_calculate(expression: str) -> float | int:
 
 
 @tool(
-    "Finance Calculator",
+    "Finance_Calculator",
     description=(
         "Perform every financial calculations and cover every scenario of financial "
         "flows and returns results of these calculation with descriptions."
@@ -106,8 +107,11 @@ def finance_calculator(expression: str) -> str:
     """
     try:
         result = safe_calculate(expression)
-        # Format cleanly (avoid ugly floating-point trailing noise while keeping precision)
-        formatted_result = f"{result:,.6f}".rstrip("0").rstrip(".") if isinstance(result, float) else f"{result:,}"
+        formatted_result = (
+            f"{result:,.6f}".rstrip("0").rstrip(".")
+            if isinstance(result, float)
+            else f"{result:,}"
+        )
         return (
             f"Calculation Successful:\n"
             f"- Expression: {expression}\n"
@@ -119,25 +123,93 @@ def finance_calculator(expression: str) -> str:
         return f"Calculation Error: Unable to evaluate '{expression}'. Reason: {e}"
 
 
-# List of tools exported for the agent
-AVAILABLE_TOOLS = [finance_calculator]
+# ==============================================================================
+# 2. KNOWLEDGE SEARCH TOOL (REUSING EXISTING FAISS VECTOR DATABASE)
+# ==============================================================================
+
+_VECTORSTORE_CACHE: FAISS | None = None
+
+
+def _get_vectorstore() -> FAISS:
+    """Loads the saved FAISS index once and reuses it across all tool invocations."""
+    global _VECTORSTORE_CACHE
+    if _VECTORSTORE_CACHE is None:
+        _VECTORSTORE_CACHE = load_local_vectorstore()
+    return _VECTORSTORE_CACHE
+
+
+@tool(
+    "knowledge_search",
+    description=(
+        "Search the local FAISS knowledge base containing feature engineering documentation "
+        "to retrieve relevant explanations, techniques, definitions, and examples. "
+        "Use this tool whenever the user asks questions about feature engineering or document concepts."
+    ),
+)
+def knowledge_search(query: str) -> str:
+    """
+    Searches the pre-built FAISS vector store using a natural-language query.
+
+    Args:
+        query: A clear natural-language search query describing the information needed.
+    """
+    if not query or not query.strip():
+        return "Knowledge Search Error: Search query cannot be empty."
+
+    try:
+        vectorstore = _get_vectorstore()
+        # Retrieve top 4 chunks along with L2 distance scores (lower score = closer match)
+        results_with_scores = vectorstore.similarity_search_with_score(query.strip(), k=4)
+
+        if not results_with_scores:
+            return f"No relevant information found in the knowledge base for query: '{query}'."
+
+        # Filter out completely unrelated matches (for normalized embeddings, L2 distance > 1.65 indicates poor relevance)
+        relevant_results = [
+            (doc, score) for doc, score in results_with_scores if score <= 1.65
+        ]
+
+        if not relevant_results:
+            return (
+                f"No relevant information found in the knowledge base for query: '{query}'. "
+                "The supplied document does not appear to cover this topic."
+            )
+
+        formatted_chunks = []
+        for idx, (doc, score) in enumerate(relevant_results, start=1):
+            meta = doc.metadata
+            source = meta.get("source", "Unknown")
+            section = meta.get("section", "General")
+            start_page = meta.get("start_page", meta.get("page", "?"))
+            end_page = meta.get("end_page", start_page)
+            page_label = (
+                f"Page {start_page}"
+                if start_page == end_page
+                else f"Pages {start_page}-{end_page}"
+            )
+
+            formatted_chunks.append(
+                f"[Result {idx} | File: {source} | Section: {section} | {page_label}]\n"
+                f"{doc.page_content}"
+            )
+
+        return "\n\n---\n\n".join(formatted_chunks)
+
+    except Exception as e:
+        return f"Knowledge Search Error: Failed to search vector database. Reason: {e}"
+
+
+# Export both tools together for the agent
+AVAILABLE_TOOLS = [finance_calculator, knowledge_search]
+TOOLS_BY_NAME = {t.name: t for t in AVAILABLE_TOOLS}
 
 
 if __name__ == "__main__":
-    print("Tool Name       :", finance_calculator.name)
-    print("Tool Description:", finance_calculator.description)
-    print("Tool Args Schema:", finance_calculator.args_schema.model_json_schema())
+    print("Registered Tools:", [t.name for t in AVAILABLE_TOOLS])
     print("-" * 60)
 
-    test_expressions = [
-        "10000 * (1 + 0.08) ** 5",          
-        "(50000 - 12500) / 12500 * 100",   
-        "round(250000 * (0.005 * (1 + 0.005)**360) / ((1 + 0.005)**360 - 1), 2)",  
-        "100 / 0",                          
-        "__import__('os').system('ls')",    
-        "2 + * 5",                         
-    ]
+    print("\n1. Testing knowledge_search (Valid topic):")
+    print(knowledge_search.invoke({"query": "What is feature engineering and why is it important?"})[:400] + "...\n")
 
-    for expr in test_expressions:
-        print(f"\nInput : {expr}")
-        print(finance_calculator.invoke({"expression": expr}))
+    print("2. Testing knowledge_search (Out-of-scope topic):")
+    print(knowledge_search.invoke({"query": "Recipe for baking chocolate chip cookies"}))

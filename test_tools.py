@@ -2,7 +2,7 @@ from tools import finance_calculator
 
 
 def run_tool_tests() -> None:
-    """Tests the Finance Calculator tool independently across valid and invalid inputs."""
+    """Tests the Finance_Calculator tool independently across valid and invalid inputs."""
     print("=" * 65)
     print(f"Tool Name        : {finance_calculator.name}")
     print(f"Tool Description : {finance_calculator.description}")

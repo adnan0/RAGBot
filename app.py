@@ -11,8 +11,8 @@ st.set_page_config(
 # 2. Title & Description
 st.title("🤖 RAGBot")
 st.markdown(
-    "Ask questions about **feature_engineering.pdf**. Powered by a local **FAISS** "
-    "vector store and **GPT-OSS** on **Groq**, with verified section and page citations."
+    "Ask questions and follow-ups about **feature_engineering.pdf**. Powered by a local "
+    "**FAISS** vector store and **GPT-OSS** on **Groq**, with section and page citations."
 )
 
 
@@ -51,6 +51,15 @@ def render_sources(source_documents: list) -> None:
                 st.divider()
 
 
+def build_conversation_history(messages: list[dict]) -> list[dict]:
+    """Extracts clean role/content pairs from session state for the RAG pipeline."""
+    return [
+        {"role": msg["role"], "content": msg["content"]}
+        for msg in messages
+        if msg.get("role") in {"user", "assistant"} and msg.get("content")
+    ]
+
+
 # Initialize pipeline once
 try:
     rag = load_rag_pipeline()
@@ -58,36 +67,46 @@ except Exception as e:
     st.error(f"Failed to initialize RAGPipeline: {e}")
     st.stop()
 
-# 4. Initialize Chat History in Session State
+# Sidebar option to reset conversation memory
+with st.sidebar:
+    st.header("Conversation Controls")
+    if st.button("🗑️ Clear Conversation", use_container_width=True):
+        st.session_state.messages = []
+        st.rerun()
+
+# 4. Initialize Message History in Session State
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
-# 5. Display Existing Chat History
+# 5. Display Previous Messages on Every Rerun
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
         if message["role"] == "assistant" and message.get("source_documents"):
             render_sources(message["source_documents"])
 
-# 6. Chat Input & Response Generation
-if prompt := st.chat_input("Ask a question about the document..."):
-    # Display and store user message
+# 6. Accept New User Question & Generate Context-Aware Response
+if prompt := st.chat_input("Ask a question or follow-up about the document..."):
+    # Build clean prior conversation history BEFORE appending the current prompt
+    prior_history = build_conversation_history(st.session_state.messages)
+
+    # Display and store the current user message
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    # Generate and display assistant response
+    # Generate and display assistant response using both prompt and prior_history
     with st.chat_message("assistant"):
-        with st.spinner("Searching document and generating answer..."):
+        with st.spinner("Thinking and searching document..."):
             try:
-                result = rag.ask(prompt)
+                result = rag.ask(prompt, chat_history=prior_history)
                 answer = result["answer"]
                 source_docs = result.get("source_documents", [])
 
                 st.markdown(answer)
                 render_sources(source_docs)
 
-                # Save assistant response + sources to session history
+                # Store assistant response and retrieved sources in session state
                 st.session_state.messages.append(
                     {
                         "role": "assistant",

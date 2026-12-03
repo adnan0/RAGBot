@@ -1,4 +1,4 @@
-from agent import run_agent
+from agent import initialize_agent_llm, run_agent
 
 
 def display_agent_result(result: dict) -> None:
@@ -13,11 +13,13 @@ def display_agent_result(result: dict) -> None:
     if tools_used:
         print(f"Total Tool Calls Executed: {len(tools_used)}\n")
         for idx, step in enumerate(tools_used, start=1):
-            print(f"  Step #{idx} | Tool : {step['tool_name']}")
-            print(f"           | Args : {step['arguments']}")
-            preview = step["output"][:220].replace("\n", " ")
-            suffix = "..." if len(step["output"]) > 220 else ""
-            print(f"           | Output: {preview}{suffix}\n")
+            call_id = step.get("tool_call_id", "N/A")
+            status = step.get("status", "unknown")
+            print(f"  Step #{idx} | Tool    : {step['tool_name']} (status={status}, id={call_id})")
+            print(f"           | Args    : {step['arguments']}")
+            preview = str(step["output"])[:220].replace("\n", " ")
+            suffix = "..." if len(str(step["output"])) > 220 else ""
+            print(f"           | Output  : {preview}{suffix}\n")
     else:
         print("None (GPT-OSS answered directly without invoking any tool).\n")
 
@@ -35,7 +37,7 @@ def run_cli() -> None:
     print("Suggested test cases:")
     print("  1. What is 125 * 48? (Routes to Finance_Calculator)")
     print("  2. What are the main types of feature engineering? (Routes to knowledge_search)")
-    print("  3. If I invest $10,000 at 8% annual interest for 5 years, what is the total? (Finance_Calculator)")
+    print("  3. If I invest $10,000 at 8% annual interest compounded annually for 5 years, what is the total? (Finance_Calculator)")
     print("  4. Hello! Who are you? (Direct answer - no tool)")
     print("\nType '1'-'4' for sample prompts, ask your own question, 'clear' to reset memory, or 'exit'.\n")
 
@@ -46,10 +48,15 @@ def run_cli() -> None:
         "4": "Hello! Who are you?",
     }
 
-    chat_history: list[dict] = []
+    shared_llm = initialize_agent_llm()
+    chat_history: list[dict[str, str]] = []
 
     while True:
-        user_input = input("Enter your question: ").strip()
+        try:
+            user_input = input("Enter your question: ").strip()
+        except KeyboardInterrupt:
+            print("\nExiting agent test.")
+            break
 
         if user_input.lower() in {"exit", "quit", "q"}:
             print("Exiting agent test.")
@@ -67,7 +74,11 @@ def run_cli() -> None:
         question = sample_prompts.get(user_input, user_input)
 
         print("\nRunning agent...")
-        result = run_agent(question, chat_history=chat_history)
+        result = run_agent(
+            question,
+            chat_history=chat_history,
+            llm_bundle=shared_llm,
+        )
         display_agent_result(result)
 
         # Save turn to chat_history so you can test multi-turn follow-up questions

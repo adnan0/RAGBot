@@ -15,7 +15,7 @@ SYSTEM_PROMPT = (
 
 
 class RAGPipeline:
-    """Reusable Retrieval-Augmented Generation pipeline powered by FAISS and Groq GPT-OSS."""
+    """Reusable Retrieval-Augmented Generation pipeline powered by FAISS and Groq GPT-OSS with conversation memory."""
 
     def __init__(
         self,
@@ -41,6 +41,22 @@ class RAGPipeline:
         self.reasoning_effort = reasoning_effort
         self.temperature = temperature
 
+    def _build_retrieval_query(self, question: str, chat_history: list[dict] | None) -> str:
+        """Combines recent user turns with the current question so follow-ups retrieve accurately."""
+        if not chat_history:
+            return question
+
+        recent_user_turns = [
+            msg["content"]
+            for msg in chat_history[-4:]
+            if msg.get("role") == "user" and msg.get("content")
+        ]
+        if not recent_user_turns:
+            return question
+
+        history_context = " | ".join(recent_user_turns[-2:])
+        return f"Previous context: {history_context} | Current question: {question}"
+
     def _format_context(self, docs: list[Document]) -> str:
         """Formats retrieved chunks with their section and page metadata for the LLM."""
         formatted_blocks = []
@@ -64,13 +80,14 @@ class RAGPipeline:
 
         return "\n\n---\n\n".join(formatted_blocks)
 
-    def ask(self, question: str) -> dict:
-        """Retrieves context for a question, queries GPT-OSS, and returns answer + sources."""
+    def ask(self, question: str, chat_history: list[dict] | None = None) -> dict:
+        """Retrieves context using question + history, queries GPT-OSS, and returns answer + sources."""
         if not question or not question.strip():
             raise ValueError("Question cannot be empty.")
 
-        # 1. Retrieve relevant document chunks
-        retrieved_docs = self.retriever.invoke(question)
+        # 1. Build a history-aware search query and retrieve relevant chunks
+        search_query = self._build_retrieval_query(question, chat_history)
+        retrieved_docs = self.retriever.invoke(search_query)
 
         if not retrieved_docs:
             return {
@@ -81,29 +98,42 @@ class RAGPipeline:
                 "source_documents": [],
             }
 
-        # 2. Build context string and send to GPT-OSS via Groq
+        # 2. Construct the messages payload including sanitized conversation history
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+
+        if chat_history:
+            # Keep last 6 turns (3 exchanges) and pass ONLY 'role' and 'content'
+            for msg in chat_history[-6:]:
+                if msg.get("role") in {"user", "assistant"} and msg.get("content"):
+                    messages.append(
+                        {
+                            "role": msg["role"],
+                            "content": msg["content"],
+                        }
+                    )
+
+        # 3. Attach retrieved document context + current question as the final user message
         context_text = self._format_context(retrieved_docs)
         user_prompt = (
             f"Retrieved Document Context:\n"
             f"===========================\n"
             f"{context_text}\n"
             f"===========================\n\n"
-            f"Question: {question}"
+            f"Current Question: {question}"
         )
+        messages.append({"role": "user", "content": user_prompt})
 
+        # 4. Call GPT-OSS via Groq
         response = self.client.chat.completions.create(
             model=self.model_name,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
+            messages=messages,
             reasoning_effort=self.reasoning_effort,
             temperature=self.temperature,
         )
 
         message = response.choices[0].message
 
-        # 3. Extract clean source references while preserving full Document objects
+        # 5. Extract clean source references while preserving full Document objects
         sources_summary = []
         for doc in retrieved_docs:
             meta = doc.metadata
@@ -129,24 +159,19 @@ class RAGPipeline:
 
 if __name__ == "__main__":
     rag = RAGPipeline(model_name="openai/gpt-oss-120b", top_k=4)
+    history = []
 
-    print("\nRAG Pipeline Ready! Type your question below (or type 'exit' to quit).")
-
+    print("Multi-Turn RAG Ready! Type 'exit' to quit.\n")
     while True:
-        user_question = input("\nYour Question: ").strip()
-
-        if user_question.lower() in {"exit", "quit", "q"}:
-            print("Exiting RAG assistant.")
+        user_q = input("You: ").strip()
+        if user_q.lower() in {"exit", "quit", "q"}:
             break
-
-        if not user_question:
+        if not user_q:
             continue
 
-        result = rag.ask(user_question)
+        res = rag.ask(user_q, chat_history=history)
+        print(f"\nAssistant: {res['answer']}\n")
 
-        print("\n" + "=" * 70)
-        print(f"Answer:\n{result['answer']}")
-        print("\nReferenced Sources:")
-        for src in result["sources"]:
-            print(f"  - Section: {src['section']} | Page(s): {src['pages']} | Chunk #{src['chunk_id']}")
-        print("=" * 70)
+        # Update conversation history
+        history.append({"role": "user", "content": user_q})
+        history.append({"role": "assistant", "content": res["answer"]})

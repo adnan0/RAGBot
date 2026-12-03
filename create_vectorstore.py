@@ -58,6 +58,68 @@ def load_local_vectorstore() -> FAISS:
         allow_dangerous_deserialization=True,
     )
 
+def verify_vectorstore() -> bool:
+    """Verifies that the FAISS database exists, loads properly, and matches embedding dimensions."""
+    print("\n" + "=" * 60)
+    print("STEP 10: VERIFYING VECTOR DATABASE (CHECKPOINT 4)")
+    print("=" * 60)
+
+    # 1. Confirm FAISS directory & both required files exist
+    faiss_file = INDEX_DIR / "index.faiss"
+    pkl_file = INDEX_DIR / "index.pkl"
+
+    if not INDEX_DIR.exists() or not faiss_file.exists() or not pkl_file.exists():
+        print("[FAILED] Missing index.faiss or index.pkl in faiss_index/.")
+        return False
+
+    print(f"[PASSED] Directory exists: {INDEX_DIR}")
+    print(f"[PASSED] index.faiss found ({faiss_file.stat().st_size:,} bytes)")
+    print(f"[PASSED] index.pkl   found ({pkl_file.stat().st_size:,} bytes)")
+
+    # 2. Confirm database loads cleanly with the exact same embedding model
+    db = load_local_vectorstore()
+    total_vectors = db.index.ntotal
+    index_dimension = db.index.d
+
+    if total_vectors == 0:
+        print("[FAILED] FAISS index loaded, but contains 0 vectors.")
+        return False
+
+    print(f"[PASSED] Database loaded successfully | Total stored chunks: {total_vectors}")
+
+    # 3. Confirm embedding model compatibility (dimension match check)
+    # sentence-transformers/all-MiniLM-L6-v2 outputs 384-dimensional vectors
+    test_query = "feature engineering"
+    query_vector = db.embeddings.embed_query(test_query)
+    query_dimension = len(query_vector)
+
+    if index_dimension != query_dimension:
+        print(
+            f"[FAILED] Dimension mismatch! Index expects {index_dimension}d, "
+            f"but retrieval model produced {query_dimension}d."
+        )
+        return False
+
+    print(
+        f"[PASSED] Embedding compatibility verified | Model: {MODEL_NAME} "
+        f"(Dimension: {index_dimension}d == {query_dimension}d)"
+    )
+
+    # 4. Run a live retrieval sanity check with similarity scores
+    results_with_scores = db.similarity_search_with_score(test_query, k=2)
+    print("\n--- SAMPLE RETRIEVAL SANITY CHECK ---")
+    for rank, (doc, score) in enumerate(results_with_scores, start=1):
+        print(
+            f"  Rank #{rank} | L2 Distance: {score:.4f} | "
+            f"Section: {doc.metadata.get('section')} "
+            f"(Pages {doc.metadata.get('start_page')}-{doc.metadata.get('end_page')})"
+        )
+
+    print("\n" + "=" * 60)
+    print("CHECKPOINT 4 COMPLETE: Persistent vector database is ready!")
+    print("=" * 60)
+    return True
+
 
 if __name__ == "__main__":
     # Build and save the index once
@@ -75,3 +137,6 @@ if __name__ == "__main__":
     for i, doc in enumerate(results, start=1):
         print(f"\nResult #{i} | Section: {doc.metadata.get('section')} (Pages {doc.metadata.get('start_page')}-{doc.metadata.get('end_page')})")
         print(f"Snippet: {doc.page_content[:200].replace(chr(10), ' ')}...")
+
+    # Run Step 10 verification
+    verify_vectorstore()

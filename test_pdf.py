@@ -57,4 +57,5 @@ def load_and_verify_pdf(filename: str, sample_chars: int = 500) -> dict:
         "empty_pages": empty_pages,
     }
 
-pdfFileData = load_and_verify_pdf("feature_engineering.pdf")
+if __name__ == "__main__":
+    pdfFileData = load_and_verify_pdf("feature_engineering.pdf")

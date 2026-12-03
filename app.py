@@ -1,58 +1,52 @@
 import streamlit as st
-from rag import RAGPipeline
+from agent import initialize_agent_llm, run_agent
 
 # 1. Page Configuration
 st.set_page_config(
-    page_title="RAGBot",
+    page_title="Agentic Assistant",
     page_icon="🤖",
     layout="centered",
 )
 
 # 2. Title & Description
-st.title("🤖 RAGBot")
+st.title("🤖 Agentic Assistant")
 st.markdown(
-    "Ask questions and follow-ups about **feature_engineering.pdf**. Powered by a local "
-    "**FAISS** vector store and **GPT-OSS** on **Groq**, with section and page citations."
+    "Ask math and finance questions, look up **feature engineering** concepts in the local "
+    "knowledge base, or ask general questions. Powered by **GPT-OSS** on **Groq** with "
+    "`Finance_Calculator` and `knowledge_search`."
 )
 
 
-# 3. Cache the RAGPipeline so it is initialized only once across reruns
-@st.cache_resource(show_spinner="Loading FAISS knowledge base and embedding model...")
-def load_rag_pipeline() -> RAGPipeline:
-    return RAGPipeline(model_name="openai/gpt-oss-120b", top_k=4)
+# 3. Cache the LLM bundle once across Streamlit reruns
+@st.cache_resource(show_spinner="Initializing GPT-OSS agent and tools...")
+def load_agent_llm():
+    return initialize_agent_llm()
 
 
-def render_sources(source_documents: list) -> None:
-    """Renders retrieved source documents inside an expandable section."""
-    if not source_documents:
+def render_tool_trace(tools_used: list[dict]) -> None:
+    """Renders executed tool calls and outputs inside an expandable section."""
+    if not tools_used:
         return
 
-    with st.expander("📚 View Source Documents"):
-        for idx, doc in enumerate(source_documents, start=1):
-            meta = doc.metadata
-            source = meta.get("source", "Unknown")
-            section = meta.get("section", "General")
-            start_page = meta.get("start_page", meta.get("page", "?"))
-            end_page = meta.get("end_page", start_page)
-            chunk_id = meta.get("chunk_id", "?")
-
-            page_info = (
-                f"Page {start_page}"
-                if start_page == end_page
-                else f"Pages {start_page}-{end_page}"
-            )
+    with st.expander(f"🛠️ View Tool Execution Trace ({len(tools_used)} call(s))"):
+        for idx, step in enumerate(tools_used, start=1):
+            tool_name = step.get("tool_name", "unknown")
+            status = step.get("status", "unknown")
+            call_id = step.get("tool_call_id", "N/A")
+            args = step.get("arguments", {})
+            output = str(step.get("output", ""))
 
             st.markdown(
-                f"**Source {idx}:** `{source}` | **Section:** {section} | "
-                f"**{page_info}** *(Chunk #{chunk_id})*"
+                f"**Step {idx}:** `{tool_name}` | **Status:** `{status}` | **ID:** `{call_id}`"
             )
-            st.caption(doc.page_content)
-            if idx < len(source_documents):
+            st.json(args)
+            st.caption(output)
+            if idx < len(tools_used):
                 st.divider()
 
 
-def build_conversation_history(messages: list[dict]) -> list[dict]:
-    """Extracts clean role/content pairs from session state for the RAG pipeline."""
+def build_conversation_history(messages: list[dict]) -> list[dict[str, str]]:
+    """Extracts clean role/content pairs from session state for the agent."""
     return [
         {"role": msg["role"], "content": msg["content"]}
         for msg in messages
@@ -60,14 +54,14 @@ def build_conversation_history(messages: list[dict]) -> list[dict]:
     ]
 
 
-# Initialize pipeline once
+# Initialize agent LLM once
 try:
-    rag = load_rag_pipeline()
+    agent_llm = load_agent_llm()
 except Exception as e:
-    st.error(f"Failed to initialize RAGPipeline: {e}")
+    st.error(f"Failed to initialize agent: {e}")
     st.stop()
 
-# Sidebar option to reset conversation memory
+# Sidebar controls
 with st.sidebar:
     st.header("Conversation Controls")
     if st.button("🗑️ Clear Conversation", use_container_width=True):
@@ -82,37 +76,37 @@ if "messages" not in st.session_state:
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
-        if message["role"] == "assistant" and message.get("source_documents"):
-            render_sources(message["source_documents"])
+        if message["role"] == "assistant" and message.get("tools_used"):
+            render_tool_trace(message["tools_used"])
 
-# 6. Accept New User Question & Generate Context-Aware Response
-if prompt := st.chat_input("Ask a question or follow-up about the document..."):
-    # Build clean prior conversation history BEFORE appending the current prompt
+# 6. Accept New User Question & Run Tool-Equipped Agent
+if prompt := st.chat_input("Ask a math/finance question, search the knowledge base, or chat..."):
     prior_history = build_conversation_history(st.session_state.messages)
 
-    # Display and store the current user message
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
 
-    # Generate and display assistant response using both prompt and prior_history
     with st.chat_message("assistant"):
-        with st.spinner("Thinking and searching document..."):
+        with st.spinner("Reasoning and executing tools..."):
             try:
-                result = rag.ask(prompt, chat_history=prior_history)
+                result = run_agent(
+                    prompt,
+                    chat_history=prior_history,
+                    llm_bundle=agent_llm,
+                )
                 answer = result["answer"]
-                source_docs = result.get("source_documents", [])
+                tools_used = result.get("tools_used", [])
 
                 st.markdown(answer)
-                render_sources(source_docs)
+                render_tool_trace(tools_used)
 
-                # Store assistant response and retrieved sources in session state
                 st.session_state.messages.append(
                     {
                         "role": "assistant",
                         "content": answer,
-                        "source_documents": source_docs,
+                        "tools_used": tools_used,
                     }
                 )
             except Exception as e:
-                st.error(f"Error generating response: {e}")
+                st.error(f"Error running agent: {e}")
